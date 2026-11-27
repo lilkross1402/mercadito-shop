@@ -1,0 +1,143 @@
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-shop-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27"
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v1.64
+      - name: Test
+        run: go test -race ./...
+
+  build-and-push:
+    runs-on: ubuntu-latest
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [storefront, catalog, cart, checkout, payments-mock]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Compute image name
+        id: meta
+        run: |
+          LOWER_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          IMAGE="${REGISTRY}/${LOWER_OWNER}/mercadito-${{ matrix.service }}:${{ github.sha }}"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-args: SERVICE=${{ matrix.service }}
+          load: true
+          tags: ${{ steps.meta.outputs.image }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+      - name: Inspect image size and user
+        run: |
+          b=$(docker image inspect "${{ steps.meta.outputs.image }}" --format '{{.Size}}')
+          mb=$((b/1000000))
+          echo "Image size: ${mb} MB"
+          if [ "$mb" -ge 30 ]; then
+            echo "ERROR: Image size exceeds 30 MB threshold"
+            exit 1
+          fi
+          u=$(docker image inspect "${{ steps.meta.outputs.image }}" --format '{{.Config.User}}')
+          echo "Configured user: $u"
+          case "$u" in ""|root|0) echo "ERROR: Running as root is forbidden"; exit 1 ;; esac
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.meta.outputs.image }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+      - name: Log in to GHCR
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push image to GHCR
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        run: docker push "${{ steps.meta.outputs.image }}"
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure kubeconfig
+        env:
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_SHOP_B64 }}
+        run: |
+          mkdir -p "$HOME/.kube"
+          printf '%s' "$KUBECONFIG_B64" | base64 -d > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+      - name: Set up Kustomize
+        uses: imranismail/setup-kustomize@v3
+      - name: Update images in Kustomization
+        run: |
+          LOWER_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          sed -i "s|IMAGE_STOREFRONT|${REGISTRY}/${LOWER_OWNER}/mercadito-storefront:${{ github.sha }}|g" deploy/overlays/prod/kustomization.yaml
+          sed -i "s|IMAGE_CATALOG|${REGISTRY}/${LOWER_OWNER}/mercadito-catalog:${{ github.sha }}|g" deploy/overlays/prod/kustomization.yaml
+          sed -i "s|IMAGE_CART|${REGISTRY}/${LOWER_OWNER}/mercadito-cart:${{ github.sha }}|g" deploy/overlays/prod/kustomization.yaml
+          sed -i "s|IMAGE_CHECKOUT|${REGISTRY}/${LOWER_OWNER}/mercadito-checkout:${{ github.sha }}|g" deploy/overlays/prod/kustomization.yaml
+          sed -i "s|IMAGE_PAYMENTS_MOCK|${REGISTRY}/${LOWER_OWNER}/mercadito-payments-mock:${{ github.sha }}|g" deploy/overlays/prod/kustomization.yaml
+      - name: Run database migration Job
+        run: |
+          LOWER_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          CATALOG_IMG="${REGISTRY}/${LOWER_OWNER}/mercadito-catalog:${{ github.sha }}"
+          
+          # Delete any previous migration job to ensure idempotency
+          kubectl -n victor-shop delete job catalog-migrate --ignore-not-found=true
+          
+          # Create and run migration Job
+          sed "s|REPLACE_ME|${CATALOG_IMG}|g" deploy/base/migrate-job.yaml | kubectl -n victor-shop apply -f -
+          kubectl -n victor-shop wait --for=condition=complete job/catalog-migrate --timeout=120s
+      - name: Deploy application manifests with Kustomize
+        run: |
+          kubectl apply -k deploy/overlays/prod
+      - name: Verify rollouts
+        run: |
+          for svc in storefront catalog cart checkout payments-mock; do
+            echo "Waiting for rollout of $svc..."
+            kubectl -n victor-shop rollout status deployment/$svc --timeout=180s
+          done
+      - name: Verify deployed resources
+        run: |
+          kubectl -n victor-shop get pods,svc,ingress -o wide

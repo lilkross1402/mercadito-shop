@@ -1,0 +1,48 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: victor-shop
+
+resources:
+  - ../../base
+
+patches:
+  - path: patch-ingress.yaml
+    target:
+      kind: Ingress
+      name: storefront
+  - patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/image
+        value: IMAGE_STOREFRONT
+    target:
+      kind: Deployment
+      name: storefront
+  - patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/image
+        value: IMAGE_CATALOG
+    target:
+      kind: Deployment
+      name: catalog
+  - patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/image
+        value: IMAGE_CART
+    target:
+      kind: Deployment
+      name: cart
+  - patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/image
+        value: IMAGE_CHECKOUT
+    target:
+      kind: Deployment
+      name: checkout
+  - patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/image
+        value: IMAGE_PAYMENTS_MOCK
+    target:
+      kind: Deployment
+      name: payments-mock
