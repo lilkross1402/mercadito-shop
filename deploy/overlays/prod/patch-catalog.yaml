@@ -32,33 +32,32 @@ spec:
                 - ALL
           resources:
             requests:
-              cpu: 50m
-              memory: 32Mi
+              cpu: 100m
+              memory: 48Mi
             limits:
-              cpu: 250m
-              memory: 128Mi
-          # Startup probe allows up to 60s for initial index warmup without premature kill
+              cpu: 1000m
+              memory: 256Mi
           startupProbe:
             httpGet:
               path: /readyz
               port: 8081
             initialDelaySeconds: 5
             periodSeconds: 5
-            timeoutSeconds: 2
-            failureThreshold: 12
+            timeoutSeconds: 3
+            failureThreshold: 15
           readinessProbe:
             httpGet:
               path: /readyz
               port: 8081
             initialDelaySeconds: 2
             periodSeconds: 5
-            timeoutSeconds: 2
+            timeoutSeconds: 3
             failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /healthz
               port: 8081
-            initialDelaySeconds: 5
+            initialDelaySeconds: 10
             periodSeconds: 10
-            timeoutSeconds: 2
+            timeoutSeconds: 3
             failureThreshold: 3
