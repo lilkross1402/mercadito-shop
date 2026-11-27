@@ -5,12 +5,34 @@ namespace: victor-shop
 
 resources:
   - ../../base
+  - pdbs.yaml
+  - hpas.yaml
 
 patches:
   - path: patch-ingress.yaml
     target:
       kind: Ingress
       name: storefront
+  - path: patch-storefront.yaml
+    target:
+      kind: Deployment
+      name: storefront
+  - path: patch-catalog.yaml
+    target:
+      kind: Deployment
+      name: catalog
+  - path: patch-cart.yaml
+    target:
+      kind: Deployment
+      name: cart
+  - path: patch-checkout.yaml
+    target:
+      kind: Deployment
+      name: checkout
+  - path: patch-payments-mock.yaml
+    target:
+      kind: Deployment
+      name: payments-mock
   - patch: |-
       - op: replace
         path: /spec/template/spec/containers/0/image
