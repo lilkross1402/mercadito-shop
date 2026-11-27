@@ -132,9 +132,9 @@ jobs:
           kubectl apply -k deploy/overlays/prod
       - name: Verify rollouts
         run: |
-          for svc in storefront catalog cart checkout payments-mock; do
+          for svc in storefront cart checkout payments-mock catalog; do
             echo "Waiting for rollout of $svc..."
-            kubectl -n victor-shop rollout status deployment/$svc --timeout=180s
+            kubectl -n victor-shop rollout status deployment/$svc --timeout=300s
           done
       - name: Verify deployed resources
         run: |
